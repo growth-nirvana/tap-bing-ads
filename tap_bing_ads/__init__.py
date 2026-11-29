@@ -325,9 +325,10 @@ def get_complex_type_elements(inherited_types, wsdl_type):
     ## inherited type
     if isinstance(wsdl_type.rawchildren[0].rawchildren[0], suds.xsd.sxbasic.Extension): # pylint: disable=no-else-return
         abstract_base = wsdl_type.rawchildren[0].rawchildren[0].ref[0]
-        if abstract_base not in inherited_types:
-            inherited_types[abstract_base] = set()
-        inherited_types[abstract_base].add(wsdl_type.name)
+        # A dict, not a set: the subtypes in WSDL order. A set of names iterates in an order that
+        # changes with each process's hash seed, so the merged schema's field order (e.g.
+        # BiddingScheme's) changed from run to run.
+        inherited_types.setdefault(abstract_base, {})[wsdl_type.name] = None
 
         elements = []
         for element_group in wsdl_type.rawchildren[0].rawchildren[0].rawchildren:
