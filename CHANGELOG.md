@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.1-aria.3
+  * Discovery merges a polymorphic type's subtypes (BiddingScheme, Setting, ad assets) in WSDL order; a set made the merged field order change from run to run
+
 ## 2.3.1
   * Remove stringcase dependency [#114](https://github.com/singer-io/tap-bing-ads/pull/114)
 
