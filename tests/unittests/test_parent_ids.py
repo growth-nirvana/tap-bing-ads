@@ -37,7 +37,7 @@ class TestParentIds(unittest.TestCase):
 
         ids = list(sync_campaigns(client, '141698712', {'campaigns': mock.Mock()}))
 
-        client.GetCampaignsByAccountId.assert_called_once_with(AccountId='141698712', CampaignType='Search Shopping DynamicSearchAds Audience')
+        client.GetCampaignsByAccountId.assert_called_once_with(AccountId='141698712', CampaignType='Search Shopping DynamicSearchAds Audience Hotel PerformanceMax App ObjectiveBased')
         self.assertEqual(ids, [11])
         self.assertEqual(write_records.call_args[0][1][0]['AccountId'], 141698712)
         self.assertIn('AccountId', write_schema.call_args[0][1]['properties'])

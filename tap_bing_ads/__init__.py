@@ -323,6 +323,9 @@ def get_array_type(array_type):
     return array_obj
 
 def get_complex_type_elements(inherited_types, wsdl_type):
+    # An empty sequence (13.0.31's reporting WSDL has a few, e.g. BidStrategyReportFilter)
+    if not wsdl_type.rawchildren[0].rawchildren:
+        return []
     ## inherited type
     if isinstance(wsdl_type.rawchildren[0].rawchildren[0], suds.xsd.sxbasic.Extension): # pylint: disable=no-else-return
         abstract_base = wsdl_type.rawchildren[0].rawchildren[0].ref[0]
@@ -787,22 +790,44 @@ def sync_accounts_stream(account_ids, catalog_item):
         singer.write_bookmark(STATE, 'accounts', 'last_record', max_accounts_last_modified)
     singer.write_state(STATE)
 
+# GetCampaignsByAccountId returns only Search campaigns unless CampaignType lists the types: every
+# CampaignType value in bingads 13.0.31's WSDL.
+CAMPAIGN_TYPES = ['Search', 'Shopping', 'DynamicSearchAds', 'Audience', 'Hotel', 'PerformanceMax', 'App', 'ObjectiveBased']
+# Performance Max campaigns have asset groups in place of ad groups and ads (and no keywords): the
+# tap asks for no ad groups (so no ads or keywords) of these.
+CAMPAIGN_TYPES_WITHOUT_AD_GROUPS = {'PerformanceMax'}
+
+def campaign_types(campaign):
+    # CampaignType is a list type: suds gives a string ('Search') or a list of strings
+    value = campaign.get('CampaignType') or ''
+    if isinstance(value, str):
+        value = value.split()
+    return set(value)
+
+def has_ad_groups(campaign):
+    return not campaign_types(campaign) & CAMPAIGN_TYPES_WITHOUT_AD_GROUPS
+
 @bing_ads_error_handling
-def sync_campaigns(client, account_id, selected_streams): # pylint: disable=inconsistent-return-statements
-    # CampaignType defaults to 'Search': ask for every type this SDK's API version knows
-    response = client.GetCampaignsByAccountId(AccountId=account_id, CampaignType='Search Shopping DynamicSearchAds Audience')
+def sync_campaigns(client, account_id, selected_streams):
+    """Writes the account's campaigns (when selected); returns the ids of those that have ad groups."""
+    response = client.GetCampaignsByAccountId(AccountId=account_id, CampaignType=' '.join(CAMPAIGN_TYPES))
     response_dict = sobject_to_dict(response)
-    if 'Campaign' in response_dict:
-        campaigns = response_dict['Campaign']
+    if 'Campaign' not in response_dict:
+        return []
+    campaigns = response_dict['Campaign']
 
-        if 'campaigns' in selected_streams:
-            selected_fields = get_selected_fields(selected_streams['campaigns'])
-            singer.write_schema('campaigns', core_stream_schema(client, 'Campaign', 'campaigns'), ['Id'])
-            with metrics.record_counter('campaigns') as counter:
-                write_core_records('campaigns', selected_fields, campaigns, int(account_id))
-                counter.increment(len(campaigns))
+    if 'campaigns' in selected_streams:
+        selected_fields = get_selected_fields(selected_streams['campaigns'])
+        singer.write_schema('campaigns', core_stream_schema(client, 'Campaign', 'campaigns'), ['Id'])
+        with metrics.record_counter('campaigns') as counter:
+            write_core_records('campaigns', selected_fields, campaigns, int(account_id))
+            counter.increment(len(campaigns))
 
-        return map(lambda x: x['Id'], campaigns)
+    skipped = [c['Id'] for c in campaigns if not has_ad_groups(c)]
+    if skipped:
+        LOGGER.info('Account %s: %d Performance Max campaign(s) have asset groups, not ad groups: no ad groups, ads or keywords asked for %s',
+                    account_id, len(skipped), skipped)
+    return [c['Id'] for c in campaigns if has_ad_groups(c)]
 
 @bing_ads_error_handling
 def sync_ad_groups(client, account_id, campaign_ids, selected_streams):
@@ -840,7 +865,8 @@ def sync_ads(client, selected_streams, ad_group_ids):
                     'Text',
                     'Image',
                     'ResponsiveAd',
-                    'ResponsiveSearch'
+                    'ResponsiveSearch',
+                    'Hotel'
                 ]
             })
         response_dict = sobject_to_dict(response)

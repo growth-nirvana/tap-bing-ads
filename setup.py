@@ -12,14 +12,12 @@ setup(
     py_modules=['tap_bingads'],
     install_requires=[
         'arrow==0.12.0',
-        # Seems that suds-community is now the reference for 13.0.11.1 so we can install it now with the removal of use_2to3
-        # https://github.com/BingAds/BingAds-Python-SDK/pull/192
-        'bingads==13.0.11.1',
+        # 13.0.31: its WSDL knows every campaign type (Hotel, PerformanceMax, App, ObjectiveBased);
+        # 13.0.11.1's stopped at Audience. It no longer imports pkg_resources, so no setuptools pin.
+        'bingads==13.0.31',
         'requests==2.31.0',
         'singer-python==6.0.0',
         'backoff==2.2.1',
-        # bingads 13.0.11.1 imports pkg_resources (setuptools 81 drops it); a fresh venv has no setuptools.
-        'setuptools>=70,<81',
     ],
     extras_require={
         'test': [
