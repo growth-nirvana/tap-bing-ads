@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import copy
 
 import asyncio
 import json
@@ -433,12 +434,7 @@ def get_stream_def(stream_name, schema, stream_metadata=None, pks=None, replicat
         'description': 'Unix timestamp of when this tap run started'
     }
 
-    # Add AdGroupId to keywords schema
-    if stream_name == 'keywords':
-        schema['properties']['AdGroupId'] = {
-            'type': ['null', 'integer'],
-            'description': 'The ID of the ad group that contains the keyword'
-        }
+    schema = with_parent_field(stream_name, schema)
 
     stream_def = {
         'tap_stream_id': stream_name,
@@ -464,8 +460,10 @@ def get_stream_def(stream_name, schema, stream_metadata=None, pks=None, replicat
         for replication_key in replication_keys:
             mdata = metadata.write(mdata, ('properties', replication_key), 'inclusion', 'automatic')
 
-    # Mark run_id as automatic
+    # Mark run_id and the parent id as automatic
     mdata = metadata.write(mdata, ('properties', 'run_id'), 'inclusion', 'automatic')
+    if stream_name in PARENT_FIELDS:
+        mdata = metadata.write(mdata, ('properties', PARENT_FIELDS[stream_name][0]), 'inclusion', 'automatic')
 
     # For the report streams, we have some stream_metadata which have list fields to make automatic and a list of file exclusions.
     if stream_metadata:
@@ -483,6 +481,34 @@ def get_core_schema(client, obj):
     # Get object's schema
     type_map = get_type_map(client)
     return type_map[obj]
+
+# The Campaign Management API leaves the parent off each entity (a campaign has no account, an ad
+# group no campaign, an ad or keyword no ad group): the tap asks per parent, so it stamps the parent
+# id on every record and adds it to the stream's schema.
+PARENT_FIELDS = {
+    'campaigns': ('AccountId', 'The ID of the account that contains the campaign'),
+    'ad_groups': ('CampaignId', 'The ID of the campaign that contains the ad group'),
+    'ads': ('AdGroupId', 'The ID of the ad group that contains the ad'),
+    'keywords': ('AdGroupId', 'The ID of the ad group that contains the keyword'),
+}
+
+def with_parent_field(stream_name, schema):
+    if stream_name not in PARENT_FIELDS:
+        return schema
+    field, description = PARENT_FIELDS[stream_name]
+    schema = copy.deepcopy(schema)
+    schema['properties'][field] = {'type': ['null', 'integer'], 'description': description}
+    return schema
+
+def core_stream_schema(client, obj, stream_name):
+    return with_parent_field(stream_name, get_core_schema(client, obj))
+
+def write_core_records(stream_name, selected_fields, records, parent_id):
+    records = filter_selected_fields_many(selected_fields, records)
+    field = PARENT_FIELDS[stream_name][0]
+    for record in records:
+        record[field] = parent_id
+    singer.write_records(stream_name, records)
 
 def discover_core_objects():
     core_object_streams = []
@@ -763,18 +789,17 @@ def sync_accounts_stream(account_ids, catalog_item):
 
 @bing_ads_error_handling
 def sync_campaigns(client, account_id, selected_streams): # pylint: disable=inconsistent-return-statements
-    # CampaignType defaults to 'Search', but there are other types of campaigns
-    response = client.GetCampaignsByAccountId(AccountId=account_id, CampaignType='Search Shopping DynamicSearchAds')
+    # CampaignType defaults to 'Search': ask for every type this SDK's API version knows
+    response = client.GetCampaignsByAccountId(AccountId=account_id, CampaignType='Search Shopping DynamicSearchAds Audience')
     response_dict = sobject_to_dict(response)
     if 'Campaign' in response_dict:
         campaigns = response_dict['Campaign']
 
         if 'campaigns' in selected_streams:
             selected_fields = get_selected_fields(selected_streams['campaigns'])
-            singer.write_schema('campaigns', get_core_schema(client, 'Campaign'), ['Id'])
+            singer.write_schema('campaigns', core_stream_schema(client, 'Campaign', 'campaigns'), ['Id'])
             with metrics.record_counter('campaigns') as counter:
-                singer.write_records('campaigns',
-                                     filter_selected_fields_many(selected_fields, campaigns))
+                write_core_records('campaigns', selected_fields, campaigns, int(account_id))
                 counter.increment(len(campaigns))
 
         return map(lambda x: x['Id'], campaigns)
@@ -793,10 +818,9 @@ def sync_ad_groups(client, account_id, campaign_ids, selected_streams):
                 LOGGER.info('Syncing AdGroups for Account: %s, Campaign: %s',
                     account_id, campaign_id)
                 selected_fields = get_selected_fields(selected_streams['ad_groups'])
-                singer.write_schema('ad_groups', get_core_schema(client, 'AdGroup'), ['Id'])
+                singer.write_schema('ad_groups', core_stream_schema(client, 'AdGroup', 'ad_groups'), ['Id'])
                 with metrics.record_counter('ad_groups') as counter:
-                    singer.write_records('ad_groups',
-                                         filter_selected_fields_many(selected_fields, ad_groups))
+                    write_core_records('ad_groups', selected_fields, ad_groups, campaign_id)
                     counter.increment(len(ad_groups))
 
             ad_group_ids += list(map(lambda x: x['Id'], ad_groups))
@@ -814,17 +838,19 @@ def sync_ads(client, selected_streams, ad_group_ids):
                     'ExpandedText',
                     'Product',
                     'Text',
-                    'Image'
+                    'Image',
+                    'ResponsiveAd',
+                    'ResponsiveSearch'
                 ]
             })
         response_dict = sobject_to_dict(response)
 
         if 'Ad' in response_dict:
             selected_fields = get_selected_fields(selected_streams['ads'])
-            singer.write_schema('ads', get_core_schema(client, 'Ad'), ['Id'])
+            singer.write_schema('ads', core_stream_schema(client, 'Ad', 'ads'), ['Id'])
             with metrics.record_counter('ads') as counter:
                 ads = response_dict['Ad']
-                singer.write_records('ads', filter_selected_fields_many(selected_fields, ads))
+                write_core_records('ads', selected_fields, ads, ad_group_id)
                 counter.increment(len(ads))
 
 @bing_ads_error_handling
@@ -835,13 +861,10 @@ def sync_keywords(client, selected_streams, ad_group_ids):
 
         if 'Keyword' in response_dict:
             selected_fields = get_selected_fields(selected_streams['keywords'])
-            singer.write_schema('keywords', get_core_schema(client, 'Keyword'), ['Id'])
+            singer.write_schema('keywords', core_stream_schema(client, 'Keyword', 'keywords'), ['Id'])
             with metrics.record_counter('keywords') as counter:
                 keywords = response_dict['Keyword']
-                # Add AdGroupId to each keyword record
-                for keyword in keywords:
-                    keyword['AdGroupId'] = ad_group_id
-                singer.write_records('keywords', filter_selected_fields_many(selected_fields, keywords))
+                write_core_records('keywords', selected_fields, keywords, ad_group_id)
                 counter.increment(len(keywords))
 
 def sync_core_objects(account_id, selected_streams):
