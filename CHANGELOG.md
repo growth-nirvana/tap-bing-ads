@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1-aria.5
+  * bingads 13.0.11.1 -> 13.0.31 (no setuptools pin: it no longer imports pkg_resources)
+  * Campaigns of every type: Search, Shopping, DynamicSearchAds, Audience, Hotel, PerformanceMax, App, ObjectiveBased; Performance Max campaigns (asset groups, no ad groups) get no ad group, ad or keyword calls
+  * Ads include the Hotel ad type
+  * Discovery reads complex types with an empty sequence (13.0.31's reporting WSDL has five)
+
 ## 2.3.1-aria.3
   * Discovery merges a polymorphic type's subtypes (BiddingScheme, Setting, ad assets) in WSDL order; a set made the merged field order change from run to run
 
