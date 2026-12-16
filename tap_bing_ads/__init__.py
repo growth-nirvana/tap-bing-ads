@@ -55,6 +55,11 @@ TOP_LEVEL_CORE_OBJECTS = [
 
 REPORT_STREAM_ALIASES = {
     'campaign_goals_and_funnels_report': 'GoalsAndFunnelsReport',
+    # The campaign report with impression share: Microsoft leaves the share columns empty when a
+    # request also has DeviceOS, TopVsOther, BidMatchType and the like, which
+    # campaign_performance_report selects. Its own stream (and bookmark) asks for the columns that
+    # go with them.
+    'campaign_impression_performance_report': 'CampaignPerformanceReport',
 }
 
 CONFIG = {}
@@ -593,16 +598,17 @@ def get_report_schema(client, report_name):
         'type': 'object'
     }
 
-def metadata_fn(report_name, field, required_fields):
+def metadata_fn(report_name, field, required_fields, exclusions_name=None):
     if field in required_fields:
         # Set automatic inclusion for all required fields.
         mdata = {"metadata": {"inclusion": "automatic"}, "breadcrumb": ["properties", field]}
     else:
         mdata = {"metadata": {"inclusion": "available"}, "breadcrumb": ["properties", field]}
 
-    if EXCLUSIONS.get(report_name):
+    exclusions_name = exclusions_name or report_name
+    if EXCLUSIONS.get(exclusions_name):
         #'fieldExclusions' property that contain fields that cannot be selected with the associated group.
-        for group_set in EXCLUSIONS[report_name]:
+        for group_set in EXCLUSIONS[exclusions_name]:
             if field in group_set['Attributes']:
                 mdata['metadata']['fieldExclusions'] = [
                     *mdata['metadata'].get('fieldExclusions', []),
@@ -626,8 +632,10 @@ def get_report_metadata(report_name, report_schema):
     else:
         required_fields = reports.REPORT_REQUIRED_FIELDS + ['run_id']
 
+    # An alias stream (campaign_impression_performance_report) takes its report's exclusions.
+    exclusions_name = REPORT_STREAM_ALIASES.get(report_name, report_name)
     return list(map(
-        lambda field: metadata_fn(report_name, field, required_fields),
+        lambda field: metadata_fn(report_name, field, required_fields, exclusions_name),
         report_schema['properties']))
 
 def get_report_name_for_stream(stream_name):
